@@ -1,13 +1,11 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
 import {
   AlertCircle,
   Check,
   ExternalLink,
   Plus,
   RotateCcw,
-  Search,
   X,
 } from "lucide-react";
 import {
@@ -58,7 +56,6 @@ interface AudioSectionProps {
   tracksOnly: boolean;
   onTracksOnlyChange: (value: boolean) => void;
   customAudioQuery: string;
-  onCustomAudioSearch: (query: string) => void;
   onClearCustomAudioQuery: () => void;
   searchQuery: string;
   speedFilter: SpeedFilter;
@@ -91,7 +88,6 @@ export function AudioSection({
   tracksOnly,
   onTracksOnlyChange,
   customAudioQuery,
-  onCustomAudioSearch,
   onClearCustomAudioQuery,
   searchQuery,
   speedFilter,
@@ -100,10 +96,12 @@ export function AudioSection({
   onSelectAudio,
   onResetFilters,
 }: AudioSectionProps) {
-  const [searchDraft, setSearchDraft] = useState(customAudioQuery);
-
   const referenceNowMs = Date.parse(updatedAt);
   const normalizedQuery = normalizeTextForMatching(searchQuery).toLowerCase();
+  const isShowingLiveQuery =
+    audioMode === "edit-audios" &&
+    Boolean(customAudioQuery) &&
+    normalizedQuery === normalizeTextForMatching(customAudioQuery).toLowerCase();
   const activeRegionLabel =
     CHART_REGIONS.find((region) => region.code === chartRegion)?.label ??
     chartRegion;
@@ -120,7 +118,7 @@ export function AudioSection({
         return false;
       }
     }
-    if (!normalizedQuery) return true;
+    if (!normalizedQuery || isShowingLiveQuery) return true;
     return (
       normalizeTextForMatching(track.title)
         .toLowerCase()
@@ -170,29 +168,14 @@ export function AudioSection({
           ? `Apple Music · ${activeRegionLabel}`
           : `YouTube Live · ${windowDays}d`;
 
-  const handleSearchSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const trimmed = searchDraft.trim();
-    if (!trimmed) {
-      if (customAudioQuery) {
-        onClearCustomAudioQuery();
-      }
-      return;
-    }
-    onCustomAudioSearch(trimmed);
-  };
-
   const handleClearQuery = () => {
-    setSearchDraft("");
     onClearCustomAudioQuery();
   };
 
   const handleSelectPreset = (presetId: AudioTypePreset) => {
-    setSearchDraft("");
     onTypePresetChange(presetId);
   };
 
-  const hasActiveSearchDraft = searchDraft.trim().length > 0;
   const isEmptyFromCustomSearch =
     audioMode === "edit-audios" &&
     Boolean(customAudioQuery) &&
@@ -420,58 +403,25 @@ export function AudioSection({
             </div>
           </div>
 
-          {/* Custom YouTube Search Form */}
-          <div className="flex flex-wrap items-center gap-2">
-            <form
-              onSubmit={handleSearchSubmit}
-              className="flex w-full max-w-xl items-center gap-2"
-              role="search"
-              aria-label="Search YouTube for a specific sound or edit audio type"
-            >
-              <label htmlFor="custom-youtube-search" className="sr-only">
-                Search a specific sound or type on YouTube
-              </label>
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
-                <input
-                  id="custom-youtube-search"
-                  type="text"
-                  value={searchDraft}
-                  onChange={(event) => setSearchDraft(event.target.value)}
-                  placeholder="Search a specific sound/type on YouTube (e.g. jumpstyle, phonk brazil)..."
-                  className="w-full rounded-lg border border-zinc-800 bg-[#111113] py-1.5 pl-9 pr-3 text-xs text-zinc-100 placeholder:text-zinc-500 transition-colors focus:border-zinc-600 focus:outline-none"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={!hasActiveSearchDraft}
-                className={`inline-flex shrink-0 items-center rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors duration-150 ${
-                  hasActiveSearchDraft
-                    ? "cursor-pointer border-zinc-100 bg-zinc-100 text-zinc-950 hover:bg-zinc-200"
-                    : "cursor-not-allowed border-zinc-800 bg-[#111113] text-zinc-500"
-                }`}
-              >
-                Search
-              </button>
-            </form>
-
-            {customAudioQuery && (
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300">
-                <span className="text-zinc-500">Query:</span>
-                <span className="max-w-[180px] truncate font-mono text-[11px] text-zinc-100">
+          {/* Active Live Search Indicator */}
+          {customAudioQuery && (
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300">
+                <span className="text-zinc-500">Live YouTube search:</span>
+                <span className="max-w-[220px] truncate font-mono text-[11px] text-zinc-100">
                   {customAudioQuery}
                 </span>
                 <button
                   type="button"
                   onClick={handleClearQuery}
-                  aria-label={`Clear YouTube search ${customAudioQuery}`}
+                  aria-label={`Clear live search ${customAudioQuery}`}
                   className="inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
                 >
                   <X className="h-3 w-3" />
                 </button>
               </span>
-            )}
-          </div>
+            </div>
+          )}
 
           {/* Speed Tag Filter Bar */}
           {!error && (
@@ -613,7 +563,6 @@ export function AudioSection({
               if (isEmptyFromCustomSearch) {
                 handleClearQuery();
               } else {
-                setSearchDraft("");
                 onResetFilters();
               }
             }}

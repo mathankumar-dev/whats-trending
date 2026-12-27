@@ -1,6 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+} from "react";
 import { Bookmark, Radar, Search, Shuffle, SlidersHorizontal, X } from "lucide-react";
 import { AUDIO_TYPE_PRESETS, CHART_REGIONS } from "@/lib/audioOptions";
 import { EDIT_STYLES, pickRecommendedStyle } from "@/lib/ideaTemplates";
@@ -127,6 +134,8 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
   const toastTimerRef = useRef<number | null>(null);
   const audioCacheRef = useRef<Map<string, AudioResponse> | null>(null);
   const audioAbortRef = useRef<AbortController | null>(null);
+  const charCacheRef = useRef<Map<string, CharacterResponse> | null>(null);
+  const charAbortRef = useRef<AbortController | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [speedFilter, setSpeedFilter] = useState<SpeedFilter>("All");
@@ -135,7 +144,7 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
     audioData.mode ?? "edit-audios",
   );
   const [chartRegion, setChartRegion] = useState<ChartRegion>(
-    audioData.region ?? "US",
+    audioData.region ?? "IN",
   );
   const [typePreset, setTypePreset] = useState<AudioTypePreset>(
     audioData.typePreset ?? "all",
@@ -157,6 +166,10 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
   const [audioLoadingLabel, setAudioLoadingLabel] = useState<string | null>(
     null,
   );
+  const [liveCharacterQuery, setLiveCharacterQuery] = useState("");
+  const [activeCharacterResponse, setActiveCharacterResponse] =
+    useState<CharacterResponse>(animeData);
+  const [characterLoading, setCharacterLoading] = useState(false);
 
   const initialAudio = audioData.tracks[0] ?? null;
   const initialCharacter = animeData.characters[0] ?? null;
@@ -178,7 +191,7 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  const allCharacters = animeData.characters;
+  const allCharacters = activeCharacterResponse.characters;
 
   const selectedStyle = useMemo(
     () =>
@@ -221,8 +234,89 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
         window.clearTimeout(toastTimerRef.current);
       }
       audioAbortRef.current?.abort();
+      charAbortRef.current?.abort();
     };
   }, []);
+
+  const getCharCache = () => {
+    if (!charCacheRef.current) {
+      charCacheRef.current = new Map<string, CharacterResponse>();
+    }
+    return charCacheRef.current;
+  };
+
+  const loadCharacters = async (rawQuery: string) => {
+    const trimmed = rawQuery.trim();
+    const key = trimmed.toLowerCase();
+    const cache = getCharCache();
+
+    charAbortRef.current?.abort();
+    charAbortRef.current = null;
+
+    if (!trimmed) {
+      setActiveCharacterResponse(animeData);
+      setCharacterLoading(false);
+      return;
+    }
+
+    const cached = cache.get(key);
+    if (cached) {
+      setActiveCharacterResponse(cached);
+      setCharacterLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    charAbortRef.current = controller;
+    setCharacterLoading(true);
+
+    try {
+      const response = await fetch(
+        `/api/characters?q=${encodeURIComponent(trimmed)}`,
+        { signal: controller.signal },
+      );
+      if (charAbortRef.current !== controller) return;
+
+      const payload = (await response.json()) as Partial<CharacterResponse>;
+      if (charAbortRef.current !== controller) return;
+
+      const nextResponse: CharacterResponse = {
+        characters: Array.isArray(payload.characters) ? payload.characters : [],
+        updatedAt: payload.updatedAt ?? new Date().toISOString(),
+        error:
+          payload.error ??
+          (!response.ok
+            ? `Request failed with status ${response.status}`
+            : undefined),
+      };
+
+      if (!nextResponse.error) {
+        cache.set(key, nextResponse);
+      }
+
+      setActiveCharacterResponse(nextResponse);
+    } catch (error) {
+      if (
+        (error instanceof DOMException && error.name === "AbortError") ||
+        charAbortRef.current !== controller
+      ) {
+        return;
+      }
+      setActiveCharacterResponse({
+        characters: [],
+        updatedAt: new Date().toISOString(),
+        error:
+          error instanceof Error
+            ? error.message
+            : "Network error while searching AniList.",
+      });
+    } finally {
+      if (charAbortRef.current === controller) {
+        charAbortRef.current = null;
+        setCharacterLoading(false);
+      }
+    }
+  };
 
   const getAudioCache = () => {
     if (!audioCacheRef.current) {
@@ -231,7 +325,7 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
     if (!audioData.error) {
       const initialKey = buildAudioCacheKey({
         mode: audioData.mode ?? "edit-audios",
-        region: audioData.region ?? "US",
+        region: audioData.region ?? "IN",
         typePreset: audioData.typePreset ?? "all",
         windowDays: audioData.windowDays ?? 7,
         customQuery: audioData.query ?? "",
@@ -436,11 +530,16 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
     });
   };
 
-  const handleCustomAudioSearch = (rawQuery: string) => {
-    const trimmed = rawQuery.trim();
-    if (!trimmed) return;
+  const handleGlobalSearchSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      handleClearGlobalSearch();
+      return;
+    }
     setAudioMode("edit-audios");
     setCustomAudioQuery(trimmed);
+    setLiveCharacterQuery(trimmed);
     void loadAudioFeed({
       mode: "edit-audios",
       region: chartRegion,
@@ -448,11 +547,14 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
       windowDays,
       customQuery: trimmed,
     });
+    void loadCharacters(trimmed);
   };
 
-  const handleClearCustomAudioQuery = () => {
-    setAudioMode("edit-audios");
+  const handleClearGlobalSearch = () => {
+    setSearchQuery("");
     setCustomAudioQuery("");
+    setLiveCharacterQuery("");
+    setAudioMode("edit-audios");
     void loadAudioFeed({
       mode: "edit-audios",
       region: chartRegion,
@@ -460,6 +562,32 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
       windowDays,
       customQuery: "",
     });
+    void loadCharacters("");
+  };
+
+  const handleClearCustomAudioQuery = () => {
+    setCustomAudioQuery("");
+    if (searchQuery.trim().toLowerCase() === customAudioQuery.trim().toLowerCase()) {
+      setSearchQuery("");
+    }
+    setAudioMode("edit-audios");
+    void loadAudioFeed({
+      mode: "edit-audios",
+      region: chartRegion,
+      typePreset,
+      windowDays,
+      customQuery: "",
+    });
+  };
+
+  const handleClearCharacterQuery = () => {
+    setLiveCharacterQuery("");
+    if (
+      searchQuery.trim().toLowerCase() === liveCharacterQuery.trim().toLowerCase()
+    ) {
+      setSearchQuery("");
+    }
+    void loadCharacters("");
   };
 
   const persistIdeas = (next: SavedIdea[]) => {
@@ -597,26 +725,31 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
             </div>
           </div>
 
-          {/* Global Quick Search */}
-          <div className="order-3 w-full sm:order-2 sm:max-w-md lg:max-w-lg">
+          {/* Unified Global Filter + Live Search Bar */}
+          <form
+            onSubmit={handleGlobalSearchSubmit}
+            className="order-3 flex w-full items-center gap-2 sm:order-2 sm:max-w-md lg:max-w-xl"
+            role="search"
+            aria-label="Filter or search live on YouTube and AniList"
+          >
             <label htmlFor="global-search" className="sr-only">
-              Search characters and edit audios
+              Filter loaded items or press Enter to search live on YouTube and AniList
             </label>
-            <div className="relative flex items-center">
+            <div className="relative flex flex-1 items-center">
               <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-zinc-500" />
               <input
                 ref={searchInputRef}
                 id="global-search"
-                type="search"
+                type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search characters, franchises, or tracks..."
+                placeholder="Type to filter, Enter to search YouTube & AniList live..."
                 className="w-full rounded-lg border border-zinc-800 bg-[#111113] py-2 pl-9 pr-12 text-[13px] text-zinc-100 placeholder:text-zinc-500 transition-colors focus:border-zinc-600 focus:outline-none"
               />
-              {searchQuery ? (
+              {searchQuery || customAudioQuery || liveCharacterQuery ? (
                 <button
                   type="button"
-                  onClick={() => setSearchQuery("")}
+                  onClick={handleClearGlobalSearch}
                   className="absolute right-2 inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
                   aria-label="Clear search"
                 >
@@ -628,7 +761,18 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
                 </kbd>
               )}
             </div>
-          </div>
+            <button
+              type="submit"
+              disabled={!searchQuery.trim()}
+              className={`inline-flex shrink-0 items-center rounded-lg border px-3 py-2 text-xs font-medium transition-colors duration-150 ${
+                searchQuery.trim()
+                  ? "cursor-pointer border-zinc-100 bg-zinc-100 text-zinc-950 hover:bg-white"
+                  : "cursor-not-allowed border-zinc-800 bg-[#111113] text-zinc-500"
+              }`}
+            >
+              Search
+            </button>
+          </form>
 
           {/* Actions */}
           <div className="order-2 flex shrink-0 items-center gap-2 sm:order-3">
@@ -693,7 +837,6 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
             tracksOnly={tracksOnly}
             onTracksOnlyChange={setTracksOnly}
             customAudioQuery={customAudioQuery}
-            onCustomAudioSearch={handleCustomAudioSearch}
             onClearCustomAudioQuery={handleClearCustomAudioQuery}
             searchQuery={searchQuery}
             speedFilter={speedFilter}
@@ -704,17 +847,20 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
               setSpeedFilter("All");
               setMinViews(0);
               setTracksOnly(false);
-              setSearchQuery("");
+              handleClearGlobalSearch();
             }}
           />
 
           <CharacterSection
-            characters={animeData.characters}
-            error={animeData.error}
+            characters={activeCharacterResponse.characters}
+            error={activeCharacterResponse.error}
+            isLoading={characterLoading}
+            activeQuery={liveCharacterQuery}
+            onClearQuery={handleClearCharacterQuery}
             searchQuery={searchQuery}
             selectedCharacterId={selectedCharacter?.id ?? null}
             onSelectCharacter={handleSelectCharacter}
-            onResetSearch={() => setSearchQuery("")}
+            onResetSearch={handleClearGlobalSearch}
           />
         </div>
 
