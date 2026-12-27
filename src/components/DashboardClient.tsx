@@ -2,14 +2,20 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Bookmark, Radar, Search, Shuffle, SlidersHorizontal, X } from "lucide-react";
+import { AUDIO_TYPE_PRESETS, CHART_REGIONS } from "@/lib/audioOptions";
 import { EDIT_STYLES, pickRecommendedStyle } from "@/lib/ideaTemplates";
 import type {
+  AudioMode,
   AudioResponse,
+  AudioSortMode,
   AudioTrack,
+  AudioTypePreset,
   CharacterItem,
   CharacterResponse,
+  ChartRegion,
   SavedIdea,
   SpeedFilter,
+  TrendingWindowDays,
 } from "@/lib/types";
 import { AudioSection } from "./AudioSection";
 import { CharacterSection } from "./CharacterSection";
@@ -76,6 +82,41 @@ function writeSavedIdeasStore(next: SavedIdea[]): boolean {
   }
 }
 
+interface AudioRequestParams {
+  mode: AudioMode;
+  region: ChartRegion;
+  typePreset: AudioTypePreset;
+  windowDays: TrendingWindowDays;
+  customQuery: string;
+}
+
+function buildAudioCacheKey(params: AudioRequestParams): string {
+  if (params.mode === "charts" || params.mode === "top-songs") {
+    return `${params.mode}|${params.region}|||`;
+  }
+  const normalizedQuery = params.customQuery.trim().toLowerCase();
+  if (normalizedQuery) {
+    return `edit-audios||${params.windowDays}||${normalizedQuery}`;
+  }
+  return `edit-audios|${params.typePreset}|${params.windowDays}||`;
+}
+
+function getAudioRequestLabel(params: AudioRequestParams): string {
+  if (params.mode === "charts" || params.mode === "top-songs") {
+    return (
+      CHART_REGIONS.find((region) => region.code === params.region)?.label ??
+      params.region
+    );
+  }
+  if (params.customQuery.trim()) {
+    return `Search · ${params.windowDays}d`;
+  }
+  const presetLabel =
+    AUDIO_TYPE_PRESETS.find((preset) => preset.id === params.typePreset)
+      ?.label ?? "Edit Audios";
+  return `${presetLabel} · ${params.windowDays}d`;
+}
+
 interface DashboardClientProps {
   audioData: AudioResponse;
   animeData: CharacterResponse;
@@ -84,9 +125,38 @@ interface DashboardClientProps {
 export function DashboardClient({ audioData, animeData }: DashboardClientProps) {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const audioCacheRef = useRef<Map<string, AudioResponse> | null>(null);
+  const audioAbortRef = useRef<AbortController | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [speedFilter, setSpeedFilter] = useState<SpeedFilter>("All");
+
+  const [audioMode, setAudioMode] = useState<AudioMode>(
+    audioData.mode ?? "edit-audios",
+  );
+  const [chartRegion, setChartRegion] = useState<ChartRegion>(
+    audioData.region ?? "US",
+  );
+  const [typePreset, setTypePreset] = useState<AudioTypePreset>(
+    audioData.typePreset ?? "all",
+  );
+  const [windowDays, setWindowDays] = useState<TrendingWindowDays>(
+    audioData.windowDays ?? 7,
+  );
+  const [sortMode, setSortMode] = useState<AudioSortMode>(
+    audioData.sort ?? "trending",
+  );
+  const [minViews, setMinViews] = useState<number>(0);
+  const [tracksOnly, setTracksOnly] = useState<boolean>(false);
+  const [customAudioQuery, setCustomAudioQuery] = useState<string>(
+    audioData.query ?? "",
+  );
+  const [activeAudioResponse, setActiveAudioResponse] =
+    useState<AudioResponse>(audioData);
+  const [audioLoading, setAudioLoading] = useState(false);
+  const [audioLoadingLabel, setAudioLoadingLabel] = useState<string | null>(
+    null,
+  );
 
   const initialAudio = audioData.tracks[0] ?? null;
   const initialCharacter = animeData.characters[0] ?? null;
@@ -150,8 +220,247 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
       if (toastTimerRef.current) {
         window.clearTimeout(toastTimerRef.current);
       }
+      audioAbortRef.current?.abort();
     };
   }, []);
+
+  const getAudioCache = () => {
+    if (!audioCacheRef.current) {
+      audioCacheRef.current = new Map<string, AudioResponse>();
+    }
+    if (!audioData.error) {
+      const initialKey = buildAudioCacheKey({
+        mode: audioData.mode ?? "edit-audios",
+        region: audioData.region ?? "US",
+        typePreset: audioData.typePreset ?? "all",
+        windowDays: audioData.windowDays ?? 7,
+        customQuery: audioData.query ?? "",
+      });
+      if (!audioCacheRef.current.has(initialKey)) {
+        audioCacheRef.current.set(initialKey, audioData);
+      }
+    }
+    return audioCacheRef.current;
+  };
+
+  const loadAudioFeed = async (params: AudioRequestParams) => {
+    const trimmedQuery = params.customQuery.trim();
+    const normalizedParams: AudioRequestParams = {
+      ...params,
+      customQuery: trimmedQuery,
+    };
+    const cacheKey = buildAudioCacheKey(normalizedParams);
+    const cache = getAudioCache();
+
+    audioAbortRef.current?.abort();
+    audioAbortRef.current = null;
+
+    if (
+      normalizedParams.mode === "edit-audios" &&
+      normalizedParams.typePreset === "all" &&
+      normalizedParams.windowDays === (audioData.windowDays ?? 7) &&
+      !normalizedParams.customQuery &&
+      !audioData.error
+    ) {
+      setActiveAudioResponse(audioData);
+      setAudioLoading(false);
+      setAudioLoadingLabel(null);
+      return;
+    }
+
+    const cached = cache.get(cacheKey);
+    if (cached) {
+      setActiveAudioResponse(cached);
+      setAudioLoading(false);
+      setAudioLoadingLabel(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    audioAbortRef.current = controller;
+    setAudioLoading(true);
+    setAudioLoadingLabel(getAudioRequestLabel(normalizedParams));
+
+    const searchParams = new URLSearchParams({
+      mode: normalizedParams.mode,
+    });
+    if (
+      normalizedParams.mode === "charts" ||
+      normalizedParams.mode === "top-songs"
+    ) {
+      searchParams.set("region", normalizedParams.region);
+    } else {
+      searchParams.set("days", String(normalizedParams.windowDays));
+      if (normalizedParams.customQuery) {
+        searchParams.set("q", normalizedParams.customQuery);
+      } else {
+        searchParams.set("type", normalizedParams.typePreset);
+      }
+    }
+
+    try {
+      const response = await fetch(`/api/youtube?${searchParams.toString()}`, {
+        signal: controller.signal,
+      });
+      if (audioAbortRef.current !== controller) return;
+
+      const payload = (await response.json()) as Partial<AudioResponse>;
+      if (audioAbortRef.current !== controller) return;
+
+      const nextResponse: AudioResponse = {
+        tracks: Array.isArray(payload.tracks) ? payload.tracks : [],
+        mode: payload.mode ?? normalizedParams.mode,
+        region: payload.region ?? normalizedParams.region,
+        typePreset: payload.typePreset ?? normalizedParams.typePreset,
+        windowDays: payload.windowDays ?? normalizedParams.windowDays,
+        sort: payload.sort ?? sortMode,
+        query: payload.query ?? (normalizedParams.customQuery || undefined),
+        updatedAt: payload.updatedAt ?? new Date().toISOString(),
+        error:
+          payload.error ??
+          (!response.ok
+            ? `Request failed with status ${response.status}`
+            : undefined),
+      };
+
+      if (!nextResponse.error) {
+        cache.set(cacheKey, nextResponse);
+      }
+
+      setActiveAudioResponse(nextResponse);
+    } catch (error) {
+      if (
+        (error instanceof DOMException && error.name === "AbortError") ||
+        audioAbortRef.current !== controller
+      ) {
+        return;
+      }
+
+      setActiveAudioResponse({
+        tracks: [],
+        mode: normalizedParams.mode,
+        region: normalizedParams.region,
+        typePreset: normalizedParams.typePreset,
+        windowDays: normalizedParams.windowDays,
+        query: normalizedParams.customQuery || undefined,
+        updatedAt: new Date().toISOString(),
+        error:
+          error instanceof Error
+            ? error.message
+            : "Network error while fetching audio feed.",
+      });
+    } finally {
+      if (audioAbortRef.current === controller) {
+        audioAbortRef.current = null;
+        setAudioLoading(false);
+        setAudioLoadingLabel(null);
+      }
+    }
+  };
+
+  const handleAudioModeChange = (nextMode: AudioMode) => {
+    if (nextMode === audioMode && !audioLoading && !activeAudioResponse.error) {
+      return;
+    }
+    setAudioMode(nextMode);
+    void loadAudioFeed({
+      mode: nextMode,
+      region: chartRegion,
+      typePreset,
+      windowDays,
+      customQuery: customAudioQuery,
+    });
+  };
+
+  const handleChartRegionChange = (nextRegion: ChartRegion) => {
+    const targetMode: AudioMode =
+      audioMode === "top-songs" ? "top-songs" : "charts";
+    if (
+      audioMode === targetMode &&
+      nextRegion === chartRegion &&
+      !audioLoading &&
+      !activeAudioResponse.error
+    ) {
+      return;
+    }
+    setAudioMode(targetMode);
+    setChartRegion(nextRegion);
+    void loadAudioFeed({
+      mode: targetMode,
+      region: nextRegion,
+      typePreset,
+      windowDays,
+      customQuery: customAudioQuery,
+    });
+  };
+
+  const handleTypePresetChange = (nextPreset: AudioTypePreset) => {
+    if (
+      audioMode === "edit-audios" &&
+      nextPreset === typePreset &&
+      !customAudioQuery &&
+      !audioLoading &&
+      !activeAudioResponse.error
+    ) {
+      return;
+    }
+    setAudioMode("edit-audios");
+    setTypePreset(nextPreset);
+    setCustomAudioQuery("");
+    void loadAudioFeed({
+      mode: "edit-audios",
+      region: chartRegion,
+      typePreset: nextPreset,
+      windowDays,
+      customQuery: "",
+    });
+  };
+
+  const handleWindowDaysChange = (nextDays: TrendingWindowDays) => {
+    if (
+      audioMode === "edit-audios" &&
+      nextDays === windowDays &&
+      !audioLoading &&
+      !activeAudioResponse.error
+    ) {
+      return;
+    }
+    setAudioMode("edit-audios");
+    setWindowDays(nextDays);
+    void loadAudioFeed({
+      mode: "edit-audios",
+      region: chartRegion,
+      typePreset,
+      windowDays: nextDays,
+      customQuery: customAudioQuery,
+    });
+  };
+
+  const handleCustomAudioSearch = (rawQuery: string) => {
+    const trimmed = rawQuery.trim();
+    if (!trimmed) return;
+    setAudioMode("edit-audios");
+    setCustomAudioQuery(trimmed);
+    void loadAudioFeed({
+      mode: "edit-audios",
+      region: chartRegion,
+      typePreset,
+      windowDays,
+      customQuery: trimmed,
+    });
+  };
+
+  const handleClearCustomAudioQuery = () => {
+    setAudioMode("edit-audios");
+    setCustomAudioQuery("");
+    void loadAudioFeed({
+      mode: "edit-audios",
+      region: chartRegion,
+      typePreset,
+      windowDays,
+      customQuery: "",
+    });
+  };
 
   const persistIdeas = (next: SavedIdea[]) => {
     if (!writeSavedIdeasStore(next)) {
@@ -186,13 +495,14 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
   };
 
   const handleGenerateRandom = () => {
-    if (audioData.tracks.length === 0 || allCharacters.length === 0) return;
+    const availableTracks = activeAudioResponse.tracks;
+    if (availableTracks.length === 0 || allCharacters.length === 0) return;
 
     const audioPool =
-      speedFilter === "All"
-        ? audioData.tracks
-        : audioData.tracks.filter((t) => t.speedTag === speedFilter);
-    const usableAudios = audioPool.length > 0 ? audioPool : audioData.tracks;
+      audioMode === "edit-audios" && speedFilter !== "All"
+        ? availableTracks.filter((t) => t.speedTag === speedFilter)
+        : availableTracks;
+    const usableAudios = audioPool.length > 0 ? audioPool : availableTracks;
 
     let nextAudio = usableAudios[Math.floor(Math.random() * usableAudios.length)];
     if (usableAudios.length > 1 && nextAudio.id === selectedAudio?.id) {
@@ -363,8 +673,28 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
       <main className="mx-auto grid max-w-[1600px] grid-cols-1 items-start gap-8 px-4 py-6 sm:px-6 lg:px-8 lg:py-8 xl:grid-cols-[minmax(0,1fr)_356px]">
         <div className="min-w-0 space-y-12">
           <AudioSection
-            tracks={audioData.tracks}
-            error={audioData.error}
+            tracks={activeAudioResponse.tracks}
+            updatedAt={activeAudioResponse.updatedAt}
+            error={activeAudioResponse.error}
+            isLoading={audioLoading}
+            loadingLabel={audioLoadingLabel}
+            audioMode={audioMode}
+            onAudioModeChange={handleAudioModeChange}
+            chartRegion={chartRegion}
+            onChartRegionChange={handleChartRegionChange}
+            typePreset={typePreset}
+            onTypePresetChange={handleTypePresetChange}
+            windowDays={windowDays}
+            onWindowDaysChange={handleWindowDaysChange}
+            sortMode={sortMode}
+            onSortModeChange={setSortMode}
+            minViews={minViews}
+            onMinViewsChange={setMinViews}
+            tracksOnly={tracksOnly}
+            onTracksOnlyChange={setTracksOnly}
+            customAudioQuery={customAudioQuery}
+            onCustomAudioSearch={handleCustomAudioSearch}
+            onClearCustomAudioQuery={handleClearCustomAudioQuery}
             searchQuery={searchQuery}
             speedFilter={speedFilter}
             onSpeedFilterChange={setSpeedFilter}
@@ -372,6 +702,8 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
             onSelectAudio={handleSelectAudio}
             onResetFilters={() => {
               setSpeedFilter("All");
+              setMinViews(0);
+              setTracksOnly(false);
               setSearchQuery("");
             }}
           />
@@ -411,7 +743,7 @@ export function DashboardClient({ audioData, animeData }: DashboardClientProps) 
             <span className="font-medium text-zinc-300">whats-trending</span> — built for short-form anime, movie &amp; gaming editors.
           </p>
           <p className="font-mono text-[11px] text-zinc-600">
-            AniList (1h) · YouTube Data API v3 (6h) · LocalStorage
+            AniList (1h) · YouTube Data API v3 (6h) · Apple Music Charts (1h) · LocalStorage
           </p>
         </div>
       </footer>
