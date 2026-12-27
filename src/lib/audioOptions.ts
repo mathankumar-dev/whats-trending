@@ -46,9 +46,9 @@ export const CHART_REGIONS: Array<{
   code: ChartRegion;
   label: string;
 }> = [
+  { code: "IN", label: "India" },
   { code: "US", label: "US" },
   { code: "BR", label: "Brazil" },
-  { code: "IN", label: "India" },
   { code: "GB", label: "UK" },
   { code: "JP", label: "Japan" },
 ];

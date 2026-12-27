@@ -2,11 +2,38 @@ import { cacheLife, cacheTag } from "next/cache";
 import type { CharacterItem, CharacterResponse } from "./types";
 
 const ANILIST_ENDPOINT = "https://graphql.anilist.co";
+const MAX_QUERY_LENGTH = 80;
 
 const TRENDING_CHARACTERS_QUERY = `
   query TrendingCharacters {
     Page(page: 1, perPage: 15) {
       characters(sort: [FAVOURITES_DESC]) {
+        id
+        name {
+          full
+        }
+        image {
+          large
+        }
+        favourites
+        siteUrl
+        media(sort: [POPULARITY_DESC], perPage: 1) {
+          nodes {
+            title {
+              english
+              romaji
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+const SEARCH_CHARACTERS_QUERY = `
+  query SearchCharacters($search: String!) {
+    Page(page: 1, perPage: 15) {
+      characters(search: $search, sort: [FAVOURITES_DESC]) {
         id
         name {
           full
@@ -53,9 +80,13 @@ interface AniListPayload {
   } | null;
 }
 
-export async function getTrendingCharacters(): Promise<CharacterResponse> {
+async function getCharactersCached(
+  normalizedSearch: string,
+): Promise<CharacterResponse> {
   "use cache";
   cacheTag("anilist-characters");
+
+  const isSearch = normalizedSearch.length > 0;
 
   try {
     const res = await fetch(ANILIST_ENDPOINT, {
@@ -64,7 +95,14 @@ export async function getTrendingCharacters(): Promise<CharacterResponse> {
         "Content-Type": "application/json",
         Accept: "application/json",
       },
-      body: JSON.stringify({ query: TRENDING_CHARACTERS_QUERY }),
+      body: JSON.stringify(
+        isSearch
+          ? {
+              query: SEARCH_CHARACTERS_QUERY,
+              variables: { search: normalizedSearch },
+            }
+          : { query: TRENDING_CHARACTERS_QUERY },
+      ),
       next: { revalidate: 3600 },
       signal: AbortSignal.timeout(6000),
     });
@@ -98,7 +136,7 @@ export async function getTrendingCharacters(): Promise<CharacterResponse> {
         };
       });
 
-    if (characters.length === 0) {
+    if (!isSearch && characters.length === 0) {
       throw new Error("AniList returned an empty character list.");
     }
 
@@ -128,4 +166,15 @@ export async function getTrendingCharacters(): Promise<CharacterResponse> {
           : "Unable to reach AniList GraphQL API.",
     };
   }
+}
+
+export async function getTrendingCharacters(
+  searchQuery?: string,
+): Promise<CharacterResponse> {
+  const normalizedSearch = (searchQuery ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_QUERY_LENGTH);
+
+  return getCharactersCached(normalizedSearch);
 }

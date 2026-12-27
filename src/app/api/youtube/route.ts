@@ -31,7 +31,7 @@ export async function GET(request: NextRequest) {
         : "edit-audios";
 
   const regionParam = searchParams.get("region");
-  const region = isValidChartRegion(regionParam) ? regionParam : "US";
+  const region = isValidChartRegion(regionParam) ? regionParam : "IN";
 
   const typeParam = searchParams.get("type");
   const typePreset = isValidAudioTypePreset(typeParam) ? typeParam : "all";

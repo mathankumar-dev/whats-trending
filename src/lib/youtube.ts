@@ -25,7 +25,7 @@ const YOUTUBE_VIDEOS_ENDPOINT = "https://www.googleapis.com/youtube/v3/videos";
 const MAX_EDIT_AUDIO_DURATION_SECONDS = 600;
 const MAX_EDIT_AUDIO_RESULTS = 16;
 const MAX_QUERY_LENGTH = 80;
-const DEFAULT_REGION: ChartRegion = "US";
+const DEFAULT_REGION: ChartRegion = "IN";
 const DEFAULT_TYPE_PRESET: AudioTypePreset = "all";
 const DEFAULT_WINDOW_DAYS: TrendingWindowDays = 7;
 

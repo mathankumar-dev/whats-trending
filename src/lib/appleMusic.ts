@@ -18,7 +18,7 @@ interface AppleRssResponse {
 }
 
 export async function getAppleTopSongs(
-  region: ChartRegion = "US",
+  region: ChartRegion = "IN",
 ): Promise<AudioResponse> {
   "use cache";
   cacheTag("apple-top-songs");
